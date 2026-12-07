@@ -31,9 +31,10 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        
-      - name: Guardar registro CSV y Excel en el repo
         run: python test_senales.py
+
+      - name: Guardar registro CSV y Excel en el repo
+        run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           if [ -f registro_alertas.csv ]; then
@@ -42,4 +43,3 @@ jobs:
           else
             echo "Sin alertas nuevas: no hay archivos de registro que guardar."
           fi
-
