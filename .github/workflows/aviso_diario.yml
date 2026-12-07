@@ -32,10 +32,14 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python bot_avisos.py
-
       - name: Guardar registro CSV y Excel en el repo
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add registro_alertas.csv registro_alertas.xlsx || true
-          git diff --staged --quiet || (git commit -m "Actualizar registro de alertas" && git push)
+          if [ -f registro_alertas.csv ]; then
+            git add registro_alertas.csv registro_alertas.xlsx
+            git diff --staged --quiet || (git commit -m "Actualizar registro de alertas" && git push)
+          else
+            echo "Sin alertas nuevas: no hay archivos de registro que guardar."
+          fi
+
