@@ -1,0 +1,41 @@
+name: Bot Avisos Indicador Diario
+
+on:
+  schedule:
+    # 21:15 UTC = 22:15 CET (tras el cierre de Wall Street en invierno)
+    - cron: "15 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ejecutar-bot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ejecutar bot de avisos
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python bot_avisos.py
+
+      - name: Guardar registro CSV y Excel en el repo
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add registro_alertas.csv registro_alertas.xlsx || true
+          git diff --staged --quiet || (git commit -m "Actualizar registro de alertas" && git push)
