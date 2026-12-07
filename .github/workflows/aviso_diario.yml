@@ -33,7 +33,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         
       - name: Guardar registro CSV y Excel en el repo
-       run: python test_senales.py
+        run: python test_senales.py
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           if [ -f registro_alertas.csv ]; then
