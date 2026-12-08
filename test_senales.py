@@ -23,7 +23,7 @@ def ejecutar_diagnostico() -> None:
 
     for ticker in tickers:
         try:
-            df = yf.download(ticker, period="1y", interval="1d", progress=False, auto_adjust=False)
+            df = yf.download(ticker, period="2y", interval="1d", progress=False, auto_adjust=False)
             if df is None or df.empty or len(df) < 210:
                 sin_datos += 1
                 continue
@@ -64,6 +64,10 @@ def ejecutar_diagnostico() -> None:
                         "vicen": round(float(fila["VICEN"]), 2),
                         "cpm": round(float(fila["CPM"]), 2),
                         "adr14_pct": round(float(fila["ADR14_PCT"]), 2),
+                        "flujo": bool(fila.get("F_ALC_FLUJO", False)),
+                        "ext": bool(fila.get("F_ALC_EXT", False)),
+                        "mom": bool(fila.get("F_ALC_MOM", False)),
+                        "vwap": bool(fila.get("F_ALC_VWAP", False)),
                     }
                 )
 
