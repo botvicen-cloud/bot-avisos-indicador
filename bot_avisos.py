@@ -21,6 +21,7 @@ V_PERIOD = 52
 USAR_FILTRO_EMA200 = False
 CONFIRMAR_VELA = True
 EVITAR_REPETIDAS = True  # Cooldown de 3 velas
+USAR_ULTIMA_CERRADA = True  # True = usa iloc[-2] si hay barra en curso; False = iloc[-1]
 
 MIN_VOLUMEN_MEDIO = 1_000_000   # Volumen diario medio mínimo (20 sesiones)
 MIN_ADR_PCT = 2.0               # Volatilidad diaria media mínima (%) en 14 sesiones
@@ -119,10 +120,10 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
 
     bolinsll = np.where(bol_pos < 0.05, -1.5, np.where(bol_pos > 0.95, 5.0, 0.0))
 
-    # Ease of Movement (aproximación estándar)
+    # Ease of Movement ajustado a escala estándar en millones
     dm = ((high + low) / 2.0) - ((high.shift(1) + low.shift(1)) / 2.0)
     rango_hl = (high - low).replace(0, np.nan)
-    box_ratio = (vol / 100_000_000.0) / rango_hl
+    box_ratio = (vol / 1_000_000.0) / rango_hl
     emv = (dm / box_ratio.replace(0, np.nan)).fillna(0.0)
     avg_emv10 = sma(emv, p10)
     emv_diff = emv - avg_emv10
@@ -183,12 +184,11 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
     volumesum = vol.groupby(mes_id).cumsum()
     myvwap = pd.Series(np.where(volumesum > 0, vwapsum / volumesum.replace(0, np.nan), close), index=out.index).fillna(close)
     distancia_vwap = pd.Series(np.where(close != 0, ((myvwap - close) / close) * 100.0, 0.0), index=out.index)
+    out["DIST_VWAP_PCT"] = distancia_vwap
 
     ema200 = ema(close, 200)
     filtro_alc_ok = (not USAR_FILTRO_EMA200) | (close > ema200)
     filtro_baj_ok = (not USAR_FILTRO_EMA200) | (close < ema200)
-    out["EMA200_OK_ALC"] = close > ema200
-    out["EMA200_OK_BAJ"] = close < ema200
 
     # --- 3. SEÑALES LIMPIAS ---
     vicen_alc = out["VICEN"] <= -3.0
@@ -207,6 +207,11 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
     f_alc_ext = vicen_ext_alc & toque_donch_inf
     f_alc_mom = vicen_alc & giro_mom_alc
     f_alc_vwap = vicen_alc & (distancia_vwap > 1.2)
+
+    out["F_ALC_FLUJO"] = f_alc_flujo
+    out["F_ALC_EXT"] = f_alc_ext
+    out["F_ALC_MOM"] = f_alc_mom
+    out["F_ALC_VWAP"] = f_alc_vwap
 
     raw_largo = filtro_alc_ok & giro_vela_alc & f_alc_flujo
     raw_conf_alc = filtro_alc_ok & giro_vela_alc & (
@@ -292,7 +297,6 @@ def ya_registrado(ticker: str, fecha_vela: str, senal: str) -> bool:
 # ======================================================
 def cargar_universo(ruta: str) -> list[str]:
     if not os.path.exists(ruta):
-        # Universo inicial de ejemplo (20 valores)
         return [
             "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "COST", "NFLX",
             "AMD", "ADBE", "PEP", "LIN", "INTU", "QCOM", "AMAT", "ISRG", "BKNG", "TXN",
@@ -304,28 +308,29 @@ def cargar_universo(ruta: str) -> list[str]:
 
 def ejecutar_bot() -> None:
     tickers = cargar_universo(ARCHIVO_UNIVERSO)
-    print(f"Analizando {len(tickers)} activos (solo última vela cerrada)...")
+    print(f"Analizando {len(tickers)} activos...")
 
     for ticker in tickers:
         try:
-            df = yf.download(ticker, period="1y", interval="1d", progress=False, auto_adjust=False)
-            if df is None or df.empty or len(df) < 210:
+            df = yf.download(ticker, period="2y", interval="1d", progress=False, auto_adjust=False)
+            if df is None or df.empty or len(df) < 220:
                 continue
 
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
 
             df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
-            if len(df) < 210:
+            if len(df) < 220:
                 continue
 
             calc = calcular_senales(df)
-            ultima = calc.iloc[-1]
+            idx_objetivo = -2 if (USAR_ULTIMA_CERRADA and len(calc) >= 2) else -1
+            ultima = calc.iloc[idx_objetivo]
+            fecha_vela = str(calc.index[idx_objetivo].date())
 
             if ultima["VOL_MED20"] < MIN_VOLUMEN_MEDIO or ultima["ADR14_PCT"] < MIN_ADR_PCT:
                 continue
 
-            # Determinar señal con prioridad a confluencia
             if ultima["CONF_ALC"]:
                 senal = "CONF_LARGO"
                 lado = "LONG"
@@ -341,7 +346,6 @@ def ejecutar_bot() -> None:
             else:
                 continue
 
-            fecha_vela = str(calc.index[-1].date())
             if ya_registrado(ticker, fecha_vela, senal):
                 continue
 
