@@ -469,7 +469,6 @@ def inspeccionar_ultimas_velas(ticker: str = "AMAT", n: int = 5) -> None:
         print("iloc[-2] -> fecha:", calc.index[-2].date(), "| Close:", round(float(calc["Close"].iloc[-2]), 2), "| VICEN:", round(float(calc["VICEN"].iloc[-2]), 2))
 
 
-if __name__ == "__main__":
-    inspeccionar_ultimas_velas("AMAT", 5)
+
 if __name__ == "__main__":
     ejecutar_bot()
