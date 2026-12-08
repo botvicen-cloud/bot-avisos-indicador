@@ -111,12 +111,7 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
     close = out["Close"]
     open_p = out["Open"]
     vol = out["Volume"]
-    out["B_BOL"] = bolinsll
-    out["B_EMV"] = emvinsb
-    out["B_MFI_POS"] = mfiins
-    out["B_MFI_NEG"] = mfi_neg
-    out["B_DPO_POS"] = pdoinss
-    out["B_DPO_NEG"] = pdoinsb
+    
     # --- 1. VICEN ---
     p10, p18, p20 = 10, 18, 20
     media_b20 = sma(close, p20)
@@ -124,11 +119,14 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
     bol_down = media_b20 - 2.0 * std_b20
     bol_up = media_b20 + 2.0 * std_b20
     ancho_bol = bol_up - bol_down
-
     bol_pos = np.where(ancho_bol != 0, (close - bol_down) / ancho_bol, 0.5)
     bol_pos = pd.Series(bol_pos, index=out.index)
 
-    bolinsll = np.where(bol_pos < 0.05, -1.5, np.where(bol_pos > 0.95, 5.0, 0.0))
+    bolinsll = pd.Series(
+    np.where(bol_pos < 0.05, -1.5, np.where(bol_pos > 0.95, 5.0, 0.0)),
+    index=out.index,
+)
+   
 
     # Ease of Movement ajustado a escala estándar en millones
     dm = ((high + low) / 2.0) - ((high.shift(1) + low.shift(1)) / 2.0)
@@ -148,7 +146,12 @@ def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
     pdo_diff = dpo18 - avg_dpo10
     pdoinsb = np.where((pdo_diff < 0) & (avg_dpo10 < 0), -2.0, 0.0)
     pdoinss = np.where((pdo_diff > 0) & (avg_dpo10 > 0), 5.0, 0.0)
-
+    out["B_BOL"] = bolinsll
+    out["B_EMV"] = emvinsb
+    out["B_MFI_POS"] = mfiins
+    out["B_MFI_NEG"] = mfi_neg
+    out["B_DPO_POS"] = pdoinss
+    out["B_DPO_NEG"] = pdoinsb
     out["VICEN"] = bolinsll + mfiins + emvinsb + pdoinss + pdoinsb + mfi_neg
 
     # --- 2. FILTROS Y COMPONENTES ---
