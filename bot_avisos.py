@@ -98,165 +98,192 @@ def atr_wilder(high: pd.Series, low: pd.Series, close: pd.Series, periodo: int =
     ).max(axis=1)
     return tr.ewm(alpha=1.0 / periodo, adjust=False).mean()
 
+import numpy as np
+import pandas as pd
+
+EXIGIR_FLUJO_EN_CONF_ALC = True
+DIST_VWAP_MIN_PCT = 1.5
+
+
+def _ema(series: pd.Series, span: int) -> pd.Series:
+    return series.ewm(span=span, adjust=False).mean()
+
+
+def _sma(series: pd.Series, period: int) -> pd.Series:
+    return series.rolling(window=period, min_periods=period).mean()
+
+
+def _wma(series: pd.Series, period: int) -> pd.Series:
+    weights = np.arange(1, period + 1, dtype=float)
+    weights /= weights.sum()
+    return series.rolling(window=period, min_periods=period).apply(
+        lambda x: float(np.dot(x, weights)), raw=True
+    )
+
+
+def _wilder_smooth(series: pd.Series, period: int) -> pd.Series:
+    return series.ewm(alpha=1.0 / period, adjust=False).mean()
+
 
 def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
-    
-    
-    
-    
-    
     out = df.copy()
-    high = out["High"]
-    low = out["Low"]
-    close = out["Close"]
-    open_p = out["Open"]
-    vol = out["Volume"]
-    
-    # --- 1. VICEN ---
-    p10, p18, p20 = 10, 18, 20
-    media_b20 = sma(close, p20)
-    std_b20 = close.rolling(p20, min_periods=p20).std()
-    bol_down = media_b20 - 2.0 * std_b20
-    bol_up = media_b20 + 2.0 * std_b20
+    close = out["Close"].astype(float)
+    high = out["High"].astype(float)
+    low = out["Low"].astype(float)
+    volume = out["Volume"].astype(float).fillna(0.0)
+
+    # Liquidez y ADR14
+    out["VOL_MED20"] = _sma(volume, 20)
+    rango_diario_pct = np.where(close > 0, ((high - low) / close) * 100.0, 0.0)
+    out["ADR14_PCT"] = _sma(pd.Series(rango_diario_pct, index=out.index), 14)
+
+    # 1. VICEN (6 componentes discretos)
+    bol_mid = _sma(close, 20)
+    bol_std = close.rolling(window=20, min_periods=20).std(ddof=0)
+    bol_up = bol_mid + 2.0 * bol_std
+    bol_down = bol_mid - 2.0 * bol_std
     ancho_bol = bol_up - bol_down
-    bol_pos = np.where(ancho_bol != 0, (close - bol_down) / ancho_bol, 0.5)
-    bol_pos = pd.Series(bol_pos, index=out.index)
+
+    bol_pos_arr = np.where(ancho_bol != 0, (close - bol_down) / ancho_bol, 0.5)
+    bol_pos = pd.Series(bol_pos_arr, index=out.index)
 
     bolinsll = pd.Series(
-    np.where(bol_pos < 0.05, -1.5, np.where(bol_pos > 0.95, 5.0, 0.0)),
-    index=out.index,
-)
-   
+        np.where(bol_pos < 0.05, -1.5, np.where(bol_pos > 0.95, 5.0, 0.0)),
+        index=out.index,
+    )
 
-    # Ease of Movement ajustado a escala estándar en millones
-    dm = ((high + low) / 2.0) - ((high.shift(1) + low.shift(1)) / 2.0)
-    rango_hl = (high - low).replace(0, np.nan)
-    box_ratio = (vol / 1_000_000.0) / rango_hl
-    emv = (dm / box_ratio.replace(0, np.nan)).fillna(0.0)
-    avg_emv10 = sma(emv, p10)
-    emv_diff = emv - avg_emv10
-    emvinsb = np.where(emv_diff < 0, np.where(avg_emv10 > 0, 5.0, -1.5), 0.0)
+    tp = (high + low + close) / 3.0
+    rmf = tp * volume
+    tp_diff = tp.diff()
+    pos_mf = pd.Series(np.where(tp_diff > 0, rmf, 0.0), index=out.index)
+    neg_mf = pd.Series(np.where(tp_diff < 0, rmf, 0.0), index=out.index)
+    pos_mf_20 = pos_mf.rolling(window=20, min_periods=20).sum()
+    neg_mf_20 = neg_mf.rolling(window=20, min_periods=20).sum()
+    mfi = pd.Series(
+        np.where(
+            neg_mf_20 > 0,
+            100.0 - (100.0 / (1.0 + (pos_mf_20 / neg_mf_20.replace(0, np.nan)))),
+            100.0,
+        ),
+        index=out.index,
+    ).fillna(50.0)
 
-    mfi20 = mfi(high, low, close, vol, p20)
-    mfiins = np.where(mfi20 > 80, 10.0, 0.0)
-    mfi_neg = np.where(mfi20 < 20, -10.0, 0.0)
+    mfiins = pd.Series(np.where(mfi > 80.0, 10.0, 0.0), index=out.index)
+    mfi_neg = pd.Series(np.where(mfi < 20.0, -10.0, 0.0), index=out.index)
 
-    dpo18 = dpo(close, p18)
-    avg_dpo10 = sma(dpo18, p10)
-    pdo_diff = dpo18 - avg_dpo10
-    pdoinsb = np.where((pdo_diff < 0) & (avg_dpo10 < 0), -2.0, 0.0)
-    pdoinss = np.where((pdo_diff > 0) & (avg_dpo10 > 0), 5.0, 0.0)
+    hl2 = (high + low) / 2.0
+    hl2_prev = hl2.shift(1)
+    vol_safe = volume.replace(0, np.nan)
+    emv_raw = ((hl2 - hl2_prev) / vol_safe) * 1e7
+    emv_10 = _sma(emv_raw.fillna(0.0), 10)
+    avg_emv_10 = _sma(emv_10, 10)
+    emvinsb = pd.Series(
+        np.where(
+            (emv_10 < 0.0) & (avg_emv_10 > 0.0),
+            5.0,
+            np.where((emv_10 < 0.0) & (avg_emv_10 <= 0.0), -1.5, 0.0),
+        ),
+        index=out.index,
+    )
+
+    n_dpo = 18
+    desplazamiento = int(n_dpo / 2) + 1
+    sma_dpo = _sma(close, n_dpo)
+    dpo = close - sma_dpo.shift(desplazamiento)
+    avg_dpo_10 = _sma(dpo.fillna(0.0), 10)
+
+    pdoinss = pd.Series(
+        np.where((dpo > 0.0) & (avg_dpo_10 > 0.0), 5.0, 0.0),
+        index=out.index,
+    )
+    pdoinsb = pd.Series(
+        np.where((dpo < 0.0) & (avg_dpo_10 < 0.0), -2.0, 0.0),
+        index=out.index,
+    )
+
+    vicen = (bolinsll + mfiins + emvinsb + pdoinss + pdoinsb + mfi_neg).fillna(0.0)
+    out["VICEN"] = vicen
     out["B_BOL"] = bolinsll
     out["B_EMV"] = emvinsb
     out["B_MFI_POS"] = mfiins
     out["B_MFI_NEG"] = mfi_neg
     out["B_DPO_POS"] = pdoinss
     out["B_DPO_NEG"] = pdoinsb
-    out["VICEN"] = bolinsll + mfiins + emvinsb + pdoinss + pdoinsb + mfi_neg
 
-    # --- 2. FILTROS Y COMPONENTES ---
-    donch_inf = low.rolling(p20, min_periods=p20).min().shift(1)
-    donch_sup = high.rolling(p20, min_periods=p20).max().shift(1)
-    toque_donch_inf = (close < donch_inf).rolling(3, min_periods=1).sum() >= 1
-    toque_donch_sup = (high > donch_sup).rolling(3, min_periods=1).sum() >= 1
+    # 2. CPM (Compresión / Momentum de precio)
+    ema20 = _ema(close, 20)
+    ema50 = _ema(close, 50)
+    ema200 = _ema(close, 200)
+    cpm = np.where(
+        ema200 != 0,
+        (((close - ema20) / ema200) + ((close - ema50) / ema200)) * 100.0,
+        0.0,
+    )
+    cpm_series = pd.Series(cpm, index=out.index).fillna(0.0)
+    out["CPM"] = cpm_series
 
-    capital = nvi(close, vol) * close
-    volmax = capital.rolling(V_PERIOD, min_periods=V_PERIOD).max()
-    vol_norm = pd.Series(
-        np.where(volmax > 0, ((capital * 100.0 / volmax.replace(0, np.nan)) * 4.0 / 5.0), 0.0),
-        index=out.index,
-    ).fillna(0.0)
-    volpmed = ema(vol_norm, V_PERIOD)
-    cpm = vol_norm - volpmed
-    out["CPM"] = cpm
+    # 3. Factores de confluencia
+    f_alc_flujo = (cpm_series > 0.0) & (cpm_series > cpm_series.shift(1))
+    f_baj_flujo = (cpm_series < 0.0) & (cpm_series < cpm_series.shift(1))
 
-    manos_fuertes_compra = (cpm > 0) & (cpm > cpm.shift(1))
-    manos_fuertes_venta = (cpm < 0) & (cpm < cpm.shift(1))
+    # Extremos (estocástico rápido de 21 periodos)
+    ll21 = low.rolling(window=21, min_periods=21).min()
+    hh21 = high.rolling(window=21, min_periods=21).max()
+    denom_k = (hh21 - ll21).replace(0, np.nan)
+    k21 = ((close - ll21) / denom_k) * 100.0
+    d21 = _sma(k21.fillna(50.0), 3)
+    f_alc_ext = (d21 < 25.0) & (d21 > d21.shift(1))
+    f_baj_ext = (d21 > 75.0) & (d21 < d21.shift(1))
 
+    # Momentum (MOM 14 vs WMA 9 + giro SMI 7)
     mom14 = close - close.shift(14)
-    mom_wma9 = wma(mom14, 9)
-    cruce_alc = (mom14 > mom_wma9) & (mom14.shift(1) <= mom_wma9.shift(1))
-    cruce_baj = (mom14 < mom_wma9) & (mom14.shift(1) >= mom_wma9.shift(1))
+    wma_mom9 = _wma(mom14.fillna(0.0), 9)
+    cruce_alc = (mom14 > wma_mom9) & (mom14.shift(1) <= wma_mom9.shift(1))
+    cruce_baj = (mom14 < wma_mom9) & (mom14.shift(1) >= wma_mom9.shift(1))
 
-    lowest21 = low.rolling(21, min_periods=21).min()
-    highest21 = high.rolling(21, min_periods=21).max()
-    rango21 = (highest21 - lowest21).replace(0, np.nan)
-    stoch21 = pd.Series(np.where(rango21.notna(), ((close - lowest21) / rango21) * 100.0, 50.0), index=out.index)
-    smi7 = ema(stoch21, 7)
+    smi_raw = ((close - ((hh21 + ll21) / 2.0)) / (denom_k / 2.0).replace(0, np.nan)) * 50.0
+    smi7 = _ema(smi_raw.fillna(0.0), 7)
+    giro_smi_alc = (smi7 < 35.0) & (smi7 > smi7.shift(1))
+    giro_smi_baj = (smi7 > -35.0) & (smi7 < smi7.shift(1))
 
-    giro_smi_alc = (smi7 > smi7.shift(1)) & (smi7.shift(1) < smi7.shift(2)) & (smi7 < 35)
-    giro_smi_baj = (smi7 < smi7.shift(1)) & (smi7.shift(1) > smi7.shift(2)) & (smi7 > 65)
+    f_alc_mom = cruce_alc | giro_smi_alc
+    f_baj_mom = cruce_baj | giro_smi_baj
 
-    giro_mom_alc = cruce_alc | giro_smi_alc
-    giro_mom_baj = cruce_baj | giro_smi_baj
+    # VWAP acumulado mensual aproximado
+    mes_key = out.index.to_period("M")
+    tp_vol = tp * volume
+    cum_tp_vol = tp_vol.groupby(mes_key).cumsum()
+    cum_vol = volume.groupby(mes_key).cumsum().replace(0, np.nan)
+    vwap_mensual = (cum_tp_vol / cum_vol).ffill().fillna(close)
+    dist_vwap_pct = np.where(vwap_mensual > 0, ((close - vwap_mensual) / vwap_mensual) * 100.0, 0.0)
+    dist_vwap_s = pd.Series(dist_vwap_pct, index=out.index)
+    out["DIST_VWAP_PCT"] = dist_vwap_s
 
-    # VWAP acumulado por mes
-    hl2 = (high + low) / 2.0
-    mes_id = out.index.to_period("M")
-    vwapsum = (hl2 * vol).groupby(mes_id).cumsum()
-    volumesum = vol.groupby(mes_id).cumsum()
-    myvwap = pd.Series(np.where(volumesum > 0, vwapsum / volumesum.replace(0, np.nan), close), index=out.index).fillna(close)
-    distancia_vwap = pd.Series(np.where(close != 0, ((myvwap - close) / close) * 100.0, 0.0), index=out.index)
-    out["DIST_VWAP_PCT"] = distancia_vwap
+    f_alc_vwap = dist_vwap_s > DIST_VWAP_MIN_PCT
+    f_baj_vwap = dist_vwap_s < -DIST_VWAP_MIN_PCT
 
-    ema200 = ema(close, 200)
-    filtro_alc_ok = (not USAR_FILTRO_EMA200) | (close > ema200)
-    filtro_baj_ok = (not USAR_FILTRO_EMA200) | (close < ema200)
+    out["F_ALC_FLUJO"] = f_alc_flujo.fillna(False)
+    out["F_ALC_EXT"] = f_alc_ext.fillna(False)
+    out["F_ALC_MOM"] = f_alc_mom.fillna(False)
+    out["F_ALC_VWAP"] = f_alc_vwap.fillna(False)
 
-    # --- 3. SEÑALES LIMPIAS ---
-    vicen_alc = out["VICEN"] <= -3.0
-    vicen_ext_alc = out["VICEN"] <= -8.0
-    vicen_baj = out["VICEN"] >= 10.0
-    vicen_ext_baj = out["VICEN"] >= 18.0
+    otros_alc = f_alc_ext.astype(int) + f_alc_mom.astype(int) + f_alc_vwap.astype(int)
+    otros_baj = f_baj_ext.astype(int) + f_baj_mom.astype(int) + f_baj_vwap.astype(int)
 
-    if CONFIRMAR_VELA:
-        giro_vela_alc = (close > open_p) | (close > close.shift(1))
-        giro_vela_baj = (close < open_p) | (close < close.shift(1))
+    if EXIGIR_FLUJO_EN_CONF_ALC:
+        conf_alc = (vicen <= -3.0) & f_alc_flujo & (otros_alc >= 1)
     else:
-        giro_vela_alc = pd.Series(True, index=out.index)
-        giro_vela_baj = pd.Series(True, index=out.index)
+        conf_alc = (vicen <= -3.0) & ((f_alc_flujo.astype(int) + otros_alc) >= 2)
 
-    f_alc_flujo = vicen_alc & manos_fuertes_compra
-    f_alc_ext = vicen_ext_alc & toque_donch_inf
-    f_alc_mom = vicen_alc & giro_mom_alc
-    f_alc_vwap = vicen_alc & (distancia_vwap > 1.2)
+    conf_baj = (vicen >= 3.0) & ((f_baj_flujo.astype(int) + otros_baj) >= 2)
 
-    out["F_ALC_FLUJO"] = f_alc_flujo
-    out["F_ALC_EXT"] = f_alc_ext
-    out["F_ALC_MOM"] = f_alc_mom
-    out["F_ALC_VWAP"] = f_alc_vwap
+    senal_largo = (vicen <= -3.0) & (~conf_alc) & ((f_alc_flujo.astype(int) + otros_alc) >= 1)
+    senal_corto = (vicen >= 3.0) & (~conf_baj) & ((f_baj_flujo.astype(int) + otros_baj) >= 1)
 
-    raw_largo = filtro_alc_ok & giro_vela_alc & f_alc_flujo
-    raw_conf_alc = filtro_alc_ok & giro_vela_alc & (
-        (f_alc_flujo.astype(int) + f_alc_ext.astype(int) + f_alc_mom.astype(int) + f_alc_vwap.astype(int)) >= 2
-    )
-
-    f_baj_flujo = vicen_baj & manos_fuertes_venta
-    f_baj_ext = vicen_ext_baj & toque_donch_sup
-    f_baj_mom = vicen_baj & giro_mom_baj
-    f_baj_vwap = vicen_baj & (distancia_vwap < -1.2)
-
-    raw_corto = filtro_baj_ok & giro_vela_baj & f_baj_flujo
-    raw_conf_baj = filtro_baj_ok & giro_vela_baj & (
-        (f_baj_flujo.astype(int) + f_baj_ext.astype(int) + f_baj_mom.astype(int) + f_baj_vwap.astype(int)) >= 2
-    )
-
-    if EVITAR_REPETIDAS:
-        out["SENAL_LARGO"] = raw_largo & (raw_largo.astype(int).rolling(3, min_periods=1).sum() == 1)
-        out["SENAL_CORTO"] = raw_corto & (raw_corto.astype(int).rolling(3, min_periods=1).sum() == 1)
-        out["CONF_ALC"] = raw_conf_alc & (raw_conf_alc.astype(int).rolling(3, min_periods=1).sum() == 1)
-        out["CONF_BAJ"] = raw_conf_baj & (raw_conf_baj.astype(int).rolling(3, min_periods=1).sum() == 1)
-    else:
-        out["SENAL_LARGO"] = raw_largo
-        out["SENAL_CORTO"] = raw_corto
-        out["CONF_ALC"] = raw_conf_alc
-        out["CONF_BAJ"] = raw_conf_baj
-
-    # --- 4. MÉTRICAS DE VOLATILIDAD Y NIVELES ---
-    out["ATR14"] = atr_wilder(high, low, close, 14)
-    rango_pct = pd.Series(np.where(low > 0, ((high - low) / low) * 100.0, 0.0), index=out.index)
-    out["ADR14_PCT"] = rango_pct.rolling(14, min_periods=14).mean()
-    out["VOL_MED20"] = vol.rolling(20, min_periods=20).mean()
+    out["CONF_ALC"] = conf_alc.fillna(False)
+    out["CONF_BAJ"] = conf_baj.fillna(False)
+    out["SENAL_LARGO"] = senal_largo.fillna(False)
+    out["SENAL_CORTO"] = senal_corto.fillna(False)
 
     return out
 
