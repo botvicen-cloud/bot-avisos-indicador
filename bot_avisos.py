@@ -100,13 +100,23 @@ def atr_wilder(high: pd.Series, low: pd.Series, close: pd.Series, periodo: int =
 
 
 def calcular_senales(df: pd.DataFrame) -> pd.DataFrame:
+    
+    
+    
+    
+    
     out = df.copy()
     high = out["High"]
     low = out["Low"]
     close = out["Close"]
     open_p = out["Open"]
     vol = out["Volume"]
-
+    out["B_BOL"] = bolinsll
+    out["B_EMV"] = emvinsb
+    out["B_MFI_POS"] = mfiins
+    out["B_MFI_NEG"] = mfi_neg
+    out["B_DPO_POS"] = pdoinss
+    out["B_DPO_NEG"] = pdoinsb
     # --- 1. VICEN ---
     p10, p18, p20 = 10, 18, 20
     media_b20 = sma(close, p20)
@@ -406,6 +416,30 @@ def ejecutar_bot() -> None:
         except Exception as e:
             print(f"[ERROR {ticker}] {e}")
 
+def inspeccionar_ultimas_velas(ticker: str = "AMAT", n: int = 5) -> None:
+    df = yf.download(ticker, period="2y", interval="1d", progress=False, auto_adjust=False)
+    if df is None or df.empty:
+        print(f"No hay datos para {ticker}")
+        return
 
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+    calc = calcular_senales(df)
+
+    print(f"\n=== Últimas {n} velas en DataFrame para {ticker} ===")
+    cols = ["Open", "High", "Low", "Close", "Volume", "VICEN", "CPM", "CONF_ALC", "SENAL_LARGO"]
+    cols = ["Close", "VICEN", "B_BOL", "B_EMV", "B_MFI_POS", "B_MFI_NEG", "B_DPO_POS", "B_DPO_NEG"]
+    print(calc[cols].tail(n).to_string())
+
+    print("\n--- Comparación de índices ---")
+    print("iloc[-1] -> fecha:", calc.index[-1].date(), "| Close:", round(float(calc["Close"].iloc[-1]), 2), "| VICEN:", round(float(calc["VICEN"].iloc[-1]), 2))
+    if len(calc) >= 2:
+        print("iloc[-2] -> fecha:", calc.index[-2].date(), "| Close:", round(float(calc["Close"].iloc[-2]), 2), "| VICEN:", round(float(calc["VICEN"].iloc[-2]), 2))
+
+
+if __name__ == "__main__":
+    inspeccionar_ultimas_velas("AMAT", 5)
 if __name__ == "__main__":
     ejecutar_bot()
